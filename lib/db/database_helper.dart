@@ -42,7 +42,7 @@ class DatabaseHelper {
     ''');
   }
 
-  Future<List>> getTasks({String? category}) async {
+  Future<List<Map<String, dynamic>>> getTasks({String? category}) async {
     final db = await instance.database;
     if (category != null) {
       return db.query(
