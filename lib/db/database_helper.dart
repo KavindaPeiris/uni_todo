@@ -42,17 +42,17 @@ class DatabaseHelper {
     ''');
   }
 
-  Future<List<Map<String, dynamic>>> getTasks({String? category}) async {
+  Future<List>> getTasks({String? category}) async {
     final db = await instance.database;
     if (category != null) {
       return db.query(
         'tasks',
         where: 'category = ?',
         whereArgs: [category],
-        orderBy: 'is_completed ASC, id DESC',
+        orderBy: 'is_completed ASC, due_date ASC, id DESC',
       );
     }
-    return db.query('tasks', orderBy: 'is_completed ASC, id DESC');
+    return db.query('tasks', orderBy: 'is_completed ASC, due_date ASC, id DESC');
   }
 
   Future<int> insertTask({
@@ -89,7 +89,19 @@ class DatabaseHelper {
       whereArgs: [externalId],
       limit: 1,
     );
-    if (existing.isNotEmpty) return false;
+    if (existing.isNotEmpty) {
+      await db.update(
+        'tasks',
+        {
+          'title': title,
+          'due_date': dueDate,
+          'category': category,
+        },
+        where: 'external_id = ?',
+        whereArgs: [externalId],
+      );
+      return false;
+    }
 
     final id = await db.insert(
       'tasks',
@@ -105,6 +117,23 @@ class DatabaseHelper {
     return id > 0;
   }
 
+  Future<void> removeStaleUniversityTasks(Set<String> activeExternalIds) async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'tasks',
+      columns: ['id', 'external_id'],
+      where: 'category = ?',
+      whereArgs: ['university'],
+    );
+
+    for (final row in rows) {
+      final extId = row['external_id'] as String?;
+      if (extId == null || !activeExternalIds.contains(extId)) {
+        await db.delete('tasks', where: 'id = ?', whereArgs: [row['id']]);
+      }
+    }
+  }
+
   Future<int> toggleTaskCompleted(int id, bool isCompleted) async {
     final db = await instance.database;
     return db.update(
@@ -115,13 +144,21 @@ class DatabaseHelper {
     );
   }
 
-  Future<int> deleteTask(int id) async {
+  Future<int> deleteDailyTask(int id) async {
     final db = await instance.database;
-    return db.delete('tasks', where: 'id = ?', whereArgs: [id]);
+    return db.delete(
+      'tasks',
+      where: 'id = ? AND category = ?',
+      whereArgs: [id, 'daily'],
+    );
   }
 
-  Future<int> clearCompletedTasks() async {
+  Future<int> clearCompletedDailyTasks() async {
     final db = await instance.database;
-    return db.delete('tasks', where: 'is_completed = 1');
+    return db.delete(
+      'tasks',
+      where: 'is_completed = 1 AND category = ?',
+      whereArgs: ['daily'],
+    );
   }
 }

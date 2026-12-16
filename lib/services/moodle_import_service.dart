@@ -43,8 +43,11 @@ class MoodleImportService {
         ? _parseIcsEvents(body)
         : _parseHtmlOrTextTasks(body);
 
+    final activeExternalIds = <String>{};
     int addedCount = 0;
+
     for (final item in parsedItems) {
+      activeExternalIds.add(item.externalId);
       final inserted = await DatabaseHelper.instance.insertImportedTask(
         title: item.title,
         dueDate: item.dueDate,
@@ -55,6 +58,9 @@ class MoodleImportService {
         addedCount++;
       }
     }
+
+    await DatabaseHelper.instance.removeStaleUniversityTasks(activeExternalIds);
+
     return addedCount;
   }
 
