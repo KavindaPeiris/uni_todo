@@ -118,7 +118,7 @@ class DriveBackupService {
     }
 
     // Close existing database connection before overwriting the file
-    await DatabaseHelper.instance.closeDatabase();
+    final db = await DatabaseHelper.instance.database; await db.close();
 
     final dbFilePath = await _getLocalDbPath();
     final targetFile = File(dbFilePath);

@@ -22,8 +22,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateMixin {
-  List> _uniTasks = [];
-  List> _dailyTasks = [];
+  List<Map<String, dynamic>> _uniTasks = [];
+  List<Map<String, dynamic>> _dailyTasks = [];
   bool _isLoading = true;
   bool _isSyncingMoodle = false;
   bool _isBackingUp = false;
@@ -114,19 +114,19 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     return urgency.isPastOrDue;
   }
 
-  List> get _visibleDailyTasks =>
+  List<Map<String, dynamic>> get _visibleDailyTasks =>
       _dailyTasks.where((t) => !_isDailyTaskArchived(t)).toList();
 
-  List> get _archivedDailyTasks =>
+  List<Map<String, dynamic>> get _archivedDailyTasks =>
       _dailyTasks.where((t) => _isDailyTaskArchived(t)).toList();
 
-  int _calcPct(List> tasks) {
+  int _calcPct(List<Map<String, dynamic>> tasks) {
     if (tasks.isEmpty) return 0;
     final done = tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
     return ((done * 100) / tasks.length).round();
   }
 
-  int _doneCount(List> tasks) {
+  int _doneCount(List<Map<String, dynamic>> tasks) {
     return tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
   }
 
@@ -1074,7 +1074,7 @@ class _AnimatedProgressCard extends StatelessWidget {
 }
 
 class _UniversityReadOnlySection extends StatelessWidget {
-  final List> tasks;
+  final List<Map<String, dynamic>> tasks;
   final Color glassCard;
   final Color strokeColor;
   final bool isDark;
@@ -1277,7 +1277,7 @@ class _UniversityReadOnlySection extends StatelessWidget {
 }
 
 class _DailyEditableSection extends StatelessWidget {
-  final List> tasks;
+  final List<Map<String, dynamic>> tasks;
   final int archivedCount;
   final Color glassCard;
   final Color strokeColor;

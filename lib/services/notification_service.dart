@@ -75,7 +75,7 @@ class NotificationService {
     for (final t in pending.take(5)) {
       final title = (t['title'] as String?) ?? 'University Task';
       final due = t['due_date'] as String?;
-      final u = DeadlineUrgency.evaluate(due);
+      final u = DeadlineUrgency.evaluate(due, isDark: false);
       lines.add('• $title (${u.label})');
     }
 
@@ -122,7 +122,7 @@ class NotificationService {
     for (final t in pending.take(5)) {
       final title = (t['title'] as String?) ?? 'Daily Task';
       final due = t['due_date'] as String?;
-      final u = DeadlineUrgency.evaluateDailyCountdown(due);
+      final u = DeadlineUrgency.evaluateDailyCountdown(due, isDark: false);
       lines.add('• $title (${u.label})');
     }
 
