@@ -930,6 +930,19 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                         await _loadTasks();
                       },
                     ),
+                  
+                    const SizedBox(height: 22),
+                    Center(
+                      child: Text(
+                        'Created by KRPVertex',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.4,
+                          color: isDark ? Colors.white54 : Colors.black54,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
