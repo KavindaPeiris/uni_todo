@@ -11,7 +11,7 @@ dependencies:
     sdk: flutter
   sqflite: ^2.3.3
   path: ^1.9.0
-  workmanager: ^0.5.2
+  workmanager: ^0.10.10
   google_sign_in: ^6.2.1
   googleapis: ^13.2.0
   http: ^1.2.1
