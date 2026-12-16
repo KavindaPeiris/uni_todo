@@ -29,6 +29,21 @@ class NotificationService {
     importance: Importance.high,
   );
 
+  static bool _isTaskCompleted(Map<String, dynamic> task) {
+    final raw = task['is_completed'] ??
+        task['isCompleted'] ??
+        task['completed'] ??
+        task['is_done'] ??
+        task['isDone'] ??
+        task['done'] ??
+        task['status'];
+    if (raw == null) return false;
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    final s = raw.toString().trim().toLowerCase();
+    return s == '1' || s == 'true' || s == 'completed' || s == 'done';
+  }
+
   static Future<void> init() async {
     if (_initialized) return;
 
@@ -63,7 +78,7 @@ class NotificationService {
     await init();
     final tasks = await DatabaseHelper.instance.getTasks(category: 'university');
     final pending = tasks
-        .where((t) => (t['is_completed'] as int? ?? 0) == 0)
+        .where((t) => !_isTaskCompleted(Map<String, dynamic>.from(t)))
         .toList();
 
     if (pending.isEmpty) {
@@ -110,7 +125,7 @@ class NotificationService {
     await init();
     final tasks = await DatabaseHelper.instance.getTasks(category: 'daily');
     final pending = tasks
-        .where((t) => (t['is_completed'] as int? ?? 0) == 0)
+        .where((t) => !_isTaskCompleted(Map<String, dynamic>.from(t)))
         .toList();
 
     if (pending.isEmpty) {
