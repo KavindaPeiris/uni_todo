@@ -1,4 +1,6 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/data/latest.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
 import '../db/database_helper.dart';
 import 'deadline_urgency.dart';
 
@@ -7,70 +9,169 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
 
+  static const int _uniSummaryId = 101;
+  static const int _dailySummaryId = 102;
+  static const int _dailySchedulerId = 103;
+
+  static const AndroidNotificationChannel _uniChannel =
+      AndroidNotificationChannel(
+    'uni_deadlines_channel',
+    'University Deadlines',
+    description: 'Notifications for Moodle university assignment & exam deadlines',
+    importance: Importance.high,
+  );
+
+  static const AndroidNotificationChannel _dailyChannel =
+      AndroidNotificationChannel(
+    'daily_custom_tasks_channel',
+    'Daily Custom Tasks',
+    description: 'Notifications for your personal daily custom tasks',
+    importance: Importance.high,
+  );
+
   static Future<void> init() async {
     if (_initialized) return;
 
-    const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const initSettings = InitializationSettings(android: androidSettings);
+    tz.initializeTimeZones();
+    try {
+      tz.setLocalLocation(tz.getLocation('Asia/Colombo'));
+    } catch (_) {}
+
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const initSettings = InitializationSettings(android: androidInit);
 
     await _plugin.initialize(initSettings);
 
-    final androidImpl = _plugin
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    await androidImpl?.requestNotificationsPermission();
+    final androidPlugin =
+        _plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    await androidPlugin?.requestNotificationsPermission();
+    await androidPlugin?.createNotificationChannel(_uniChannel);
+    await androidPlugin?.createNotificationChannel(_dailyChannel);
 
     _initialized = true;
   }
 
   static Future<void> notifyRemainingDeadlines() async {
     await init();
+    await notifyUniversityDeadlines();
+    await notifyDailyCustomTasks();
+  }
 
-    final uniTasks = await DatabaseHelper.instance.getTasks(category: 'university');
-    final pending = uniTasks.where((t) {
-      final done = (t['is_completed'] as int? ?? 0) == 1;
+  /// Separate notification specifically for University (Moodle) tasks.
+  static Future<void> notifyUniversityDeadlines() async {
+    await init();
+    final tasks = await DatabaseHelper.instance.getTasks(category: 'university');
+    final pending = tasks
+        .where((t) => (t['is_completed'] as int? ?? 0) == 0)
+        .toList();
+
+    if (pending.isEmpty) {
+      await _plugin.cancel(_uniSummaryId);
+      return;
+    }
+
+    final lines = <String>[];
+    for (final t in pending.take(5)) {
+      final title = (t['title'] as String?) ?? 'University Task';
       final due = t['due_date'] as String?;
-      return !done && due != null && due.trim().isNotEmpty;
-    }).toList();
+      final u = DeadlineUrgency.evaluate(due);
+      lines.add('• $title (${u.label})');
+    }
 
-    if (pending.isEmpty) return;
-
-    pending.sort((a, b) {
-      final da = DeadlineUrgency.parseDaysRemaining(a['due_date'] as String?) ?? 9999;
-      final db = DeadlineUrgency.parseDaysRemaining(b['due_date'] as String?) ?? 9999;
-      return da.compareTo(db);
-    });
-
-    final topTasks = pending.take(4).toList();
-    final summaryLines = topTasks.map((t) {
-      final title = (t['title'] as String?) ?? 'Task';
-      final days = DeadlineUrgency.parseDaysRemaining(t['due_date'] as String?) ?? 0;
-      final dayText = days <= 1 ? '1 day left' : '$days days left';
-      return '• $title — $dayText';
-    }).join('\n');
-
-    final bigText = BigTextStyleInformation(
-      summaryLines,
-      contentTitle: 'University Deadlines (${pending.length} pending)',
-      summaryText: 'Remaining days alert',
-    );
+    final body = pending.length > 5
+        ? '${lines.join('\n')}\n+${pending.length - 5} more university task(s)'
+        : lines.join('\n');
 
     final androidDetails = AndroidNotificationDetails(
-      'uni_deadline_alerts_v1',
-      'University Deadline Alerts',
-      channelDescription: 'Notifications showing remaining days for university deadlines',
+      _uniChannel.id,
+      _uniChannel.name,
+      channelDescription: _uniChannel.description,
       importance: Importance.high,
       priority: Priority.high,
-      styleInformation: bigText,
+      icon: '@mipmap/ic_launcher',
+      styleInformation: BigTextStyleInformation(
+        body,
+        contentTitle: '🎓 University Tasks (${pending.length} pending)',
+      ),
     );
 
     await _plugin.show(
-      1001,
-      '${pending.length} Uni Task(s) — Remaining Days',
-      topTasks.map((t) {
-        final title = (t['title'] as String?) ?? 'Task';
-        final days = DeadlineUrgency.parseDaysRemaining(t['due_date'] as String?) ?? 0;
-        return '$title (${days <= 1 ? '1d' : '${days}d'} left)';
-      }).join(' | '),
+      _uniSummaryId,
+      '🎓 University Tasks (${pending.length} pending)',
+      body,
+      NotificationDetails(android: androidDetails),
+    );
+  }
+
+  /// Separate notification specifically for Daily Custom tasks so they never get
+  /// hidden or overwritten by University notifications.
+  static Future<void> notifyDailyCustomTasks() async {
+    await init();
+    final tasks = await DatabaseHelper.instance.getTasks(category: 'daily');
+    final pending = tasks
+        .where((t) => (t['is_completed'] as int? ?? 0) == 0)
+        .toList();
+
+    if (pending.isEmpty) {
+      await _plugin.cancel(_dailySummaryId);
+      return;
+    }
+
+    final lines = <String>[];
+    for (final t in pending.take(5)) {
+      final title = (t['title'] as String?) ?? 'Daily Task';
+      final due = t['due_date'] as String?;
+      final u = DeadlineUrgency.evaluateDailyCountdown(due);
+      lines.add('• $title (${u.label})');
+    }
+
+    final body = pending.length > 5
+        ? '${lines.join('\n')}\n+${pending.length - 5} more daily task(s)'
+        : lines.join('\n');
+
+    final androidDetails = AndroidNotificationDetails(
+      _dailyChannel.id,
+      _dailyChannel.name,
+      channelDescription: _dailyChannel.description,
+      importance: Importance.high,
+      priority: Priority.high,
+      icon: '@mipmap/ic_launcher',
+      styleInformation: BigTextStyleInformation(
+        body,
+        contentTitle: '✅ Daily Custom Tasks (${pending.length} pending)',
+      ),
+    );
+
+    await _plugin.show(
+      _dailySummaryId,
+      '✅ Daily Custom Tasks (${pending.length} pending)',
+      body,
+      NotificationDetails(android: androidDetails),
+    );
+  }
+
+  static Future<void> showEndOfDayDailyReport({
+    required int doneCount,
+    required int totalCount,
+  }) async {
+    await init();
+    final pct = totalCount == 0 ? 0 : ((doneCount * 100) / totalCount).round();
+    final remaining = (totalCount - doneCount).clamp(0, totalCount);
+
+    final androidDetails = AndroidNotificationDetails(
+      _dailyChannel.id,
+      _dailyChannel.name,
+      channelDescription: _dailyChannel.description,
+      importance: Importance.high,
+      priority: Priority.high,
+      icon: '@mipmap/ic_launcher',
+    );
+
+    await _plugin.show(
+      _dailySchedulerId,
+      '🌙 Daily Custom Summary ($pct%)',
+      'Completed $doneCount/$totalCount • $remaining remaining today',
       NotificationDetails(android: androidDetails),
     );
   }
