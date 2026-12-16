@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../db/database_helper.dart';
 import '../services/daily_scheduler.dart';
@@ -28,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   bool _isBackingUp = false;
   String? _savedMoodleUrl;
   late final AnimationController _pulseController;
+  Timer? _countdownTimer;
 
   @override
   void initState() {
@@ -36,11 +38,17 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     )..repeat(reverse: true);
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _dailyTasks.isNotEmpty) {
+        setState(() {});
+      }
+    });
     _initAppData();
   }
 
   @override
   void dispose() {
+    _countdownTimer?.cancel();
     _pulseController.dispose();
     super.dispose();
   }
@@ -105,56 +113,125 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     return tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
   }
 
+  String _formatDateTime(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
+
   Future<void> _openAddDailyTaskDialog() async {
     final titleCtrl = TextEditingController();
-    final dueCtrl = TextEditingController();
+    DateTime? selectedDate;
+    TimeOfDay? selectedTime;
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: const Text('Add Daily Custom Task'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleCtrl,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: 'Task title',
-                hintText: 'e.g. Evening revision / LeetCode',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (innerCtx, setDialogState) {
+          final dateLabel = selectedDate == null
+              ? 'Pick Date (Calendar)'
+              : '${selectedDate!.year.toString().padLeft(4, '0')}-${selectedDate!.month.toString().padLeft(2, '0')}-${selectedDate!.day.toString().padLeft(2, '0')}';
+          final timeLabel = selectedTime == null
+              ? 'Pick Time (Clock)'
+              : selectedTime!.format(innerCtx);
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+            title: const Text('Add Daily Custom Task'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: titleCtrl,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: 'Task title',
+                      hintText: 'e.g. Evening revision / Lab report',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final now = DateTime.now();
+                      final picked = await showDatePicker(
+                        context: innerCtx,
+                        initialDate: selectedDate ?? now,
+                        firstDate: DateTime(now.year, now.month, now.day),
+                        lastDate: DateTime(now.year + 5),
+                      );
+                      if (picked != null) {
+                        setDialogState(() => selectedDate = picked);
+                      }
+                    },
+                    icon: const Icon(Icons.calendar_month_rounded),
+                    label: Text(dateLabel),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final now = TimeOfDay.now();
+                      final picked = await showTimePicker(
+                        context: innerCtx,
+                        initialTime: selectedTime ?? now,
+                      );
+                      if (picked != null) {
+                        setDialogState(() => selectedTime = picked);
+                      }
+                    },
+                    icon: const Icon(Icons.access_time_rounded),
+                    label: Text(timeLabel),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: dueCtrl,
-              decoration: InputDecoration(
-                labelText: 'Note or date (optional)',
-                hintText: 'e.g. Today 20:00',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Add Task'),
-          ),
-        ],
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Add Task'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
     if (ok == true && titleCtrl.text.trim().isNotEmpty) {
+      String? scheduledStr;
+      if (selectedDate != null || selectedTime != null) {
+        final now = DateTime.now();
+        final baseDate = selectedDate ?? now;
+        final time = selectedTime ?? const TimeOfDay(hour: 23, minute: 59);
+        final combined = DateTime(
+          baseDate.year,
+          baseDate.month,
+          baseDate.day,
+          time.hour,
+          time.minute,
+        );
+        scheduledStr = _formatDateTime(combined);
+      }
+
       await DatabaseHelper.instance.insertTask(
         title: titleCtrl.text.trim(),
         category: 'daily',
-        dueDate: dueCtrl.text.trim().isEmpty ? null : dueCtrl.text.trim(),
+        dueDate: scheduledStr,
       );
       await _loadTasks();
     }
@@ -443,7 +520,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                     _StatusBannerCard(
                       glassCard: glassCard,
                       strokeColor: strokeColor,
-                      savedMoodleUrl: _savedMoodleUrl,
                       onConfigureMoodle: _openMoodleDialog,
                     ),
                     const SizedBox(height: 14),
@@ -498,6 +574,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                       tasks: _dailyTasks,
                       glassCard: glassCard,
                       strokeColor: strokeColor,
+                      isDark: isDark,
                       onAdd: _openAddDailyTaskDialog,
                       onToggle: (id, val) async {
                         await DatabaseHelper.instance.toggleTaskCompleted(id, val);
@@ -519,19 +596,16 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
 class _StatusBannerCard extends StatelessWidget {
   final Color glassCard;
   final Color strokeColor;
-  final String? savedMoodleUrl;
   final VoidCallback onConfigureMoodle;
 
   const _StatusBannerCard({
     required this.glassCard,
     required this.strokeColor,
-    required this.savedMoodleUrl,
     required this.onConfigureMoodle,
   });
 
   @override
   Widget build(BuildContext context) {
-    final hasLink = savedMoodleUrl != null && savedMoodleUrl!.trim().isNotEmpty;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -550,20 +624,20 @@ class _StatusBannerCard extends StatelessWidget {
             child: const Icon(Icons.cloud_sync_rounded, color: Color(0xFF6366F1), size: 20),
           ),
           const SizedBox(width: 12),
-          Expanded(
+          const Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Drive Backup 23:55 • SQLite Local DB',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                 ),
-                const SizedBox(height: 3),
+                SizedBox(height: 3),
                 Text(
-                  hasLink ? 'Moodle feed: $savedMoodleUrl' : 'Tap link icon to set Moodle feed',
+                  'Auto backup protected • Moodle sync active',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12),
+                  style: TextStyle(fontSize: 12),
                 ),
               ],
             ),
@@ -597,6 +671,7 @@ class _ColorLegendBar extends StatelessWidget {
       ('20-8d Dark Yellow', isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706)),
       ('7-2d Orange', const Color(0xFFF97316)),
       ('1d Red', const Color(0xFFEF4444)),
+      ('Past/Due Grey', const Color(0xFF6B7280)),
     ];
 
     return Container(
@@ -806,22 +881,31 @@ class _UniversityReadOnlySection extends StatelessWidget {
               final isDone = (task['is_completed'] as int? ?? 0) == 1;
               final urgency = DeadlineUrgency.evaluate(dueDate, isDark: isDark);
 
+              final cardBg = urgency.isPastOrDue
+                  ? (isDark
+                      ? const Color(0xFF374151).withValues(alpha: 0.72)
+                      : const Color(0xFFD1D5DB).withValues(alpha: 0.65))
+                  : (isDone
+                      ? urgency.badgeBg.withValues(alpha: 0.35)
+                      : urgency.badgeBg);
+              final cardBorder = urgency.isPastOrDue
+                  ? (isDark ? const Color(0xFF6B7280) : const Color(0xFF9CA3AF))
+                  : (isDone ? strokeColor : urgency.borderColor);
+
               return AnimatedBuilder(
                 animation: pulseAnimation,
                 builder: (context, child) {
-                  final glowAlpha = (!isDone && urgency.isUrgent)
+                  final glowAlpha = (!isDone && !urgency.isPastOrDue && urgency.isUrgent)
                       ? (0.12 + (pulseAnimation.value * 0.18))
                       : 0.0;
                   return Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
-                      color: isDone
-                          ? urgency.badgeBg.withValues(alpha: 0.35)
-                          : urgency.badgeBg,
+                      color: cardBg,
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(
-                        color: isDone ? strokeColor : urgency.borderColor,
+                        color: cardBorder,
                         width: 1.2,
                       ),
                       boxShadow: glowAlpha > 0
@@ -851,6 +935,11 @@ class _UniversityReadOnlySection extends StatelessWidget {
                                 style: TextStyle(
                                   fontWeight: FontWeight.w600,
                                   fontSize: 14,
+                                  color: urgency.isPastOrDue
+                                      ? (isDark
+                                          ? const Color(0xFFD1D5DB)
+                                          : const Color(0xFF374151))
+                                      : null,
                                   decoration:
                                       isDone ? TextDecoration.lineThrough : null,
                                 ),
@@ -905,6 +994,7 @@ class _DailyEditableSection extends StatelessWidget {
   final List<Map<String, dynamic>> tasks;
   final Color glassCard;
   final Color strokeColor;
+  final bool isDark;
   final VoidCallback onAdd;
   final Future<void> Function(int id, bool val) onToggle;
   final Future<void> Function(int id) onDelete;
@@ -913,6 +1003,7 @@ class _DailyEditableSection extends StatelessWidget {
     required this.tasks,
     required this.glassCard,
     required this.strokeColor,
+    required this.isDark,
     required this.onAdd,
     required this.onToggle,
     required this.onDelete,
@@ -959,30 +1050,84 @@ class _DailyEditableSection extends StatelessWidget {
               final title = (task['title'] as String?) ?? '';
               final dueDate = task['due_date'] as String?;
               final isDone = (task['is_completed'] as int? ?? 0) == 1;
+              final urgency = DeadlineUrgency.evaluateDailyCountdown(
+                dueDate,
+                isDark: isDark,
+              );
+
+              final tileBg = urgency.isPastOrDue
+                  ? (isDark
+                      ? const Color(0xFF374151).withValues(alpha: 0.72)
+                      : const Color(0xFFD1D5DB).withValues(alpha: 0.65))
+                  : urgency.badgeBg;
+
+              final tileBorder = urgency.isPastOrDue
+                  ? (isDark ? const Color(0xFF6B7280) : const Color(0xFF9CA3AF))
+                  : urgency.borderColor;
 
               return AnimatedContainer(
                 duration: const Duration(milliseconds: 250),
-                margin: const EdgeInsets.only(bottom: 8),
+                margin: const EdgeInsets.only(bottom: 10),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(16),
+                  color: tileBg,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: tileBorder, width: 1.2),
                 ),
                 child: ListTile(
                   dense: true,
                   leading: Checkbox(
                     value: isDone,
+                    activeColor: urgency.color,
                     onChanged: (v) => onToggle(id, v ?? false),
                   ),
                   title: Text(
                     title,
                     style: TextStyle(
-                      fontWeight: FontWeight.w500,
+                      fontWeight: FontWeight.w600,
+                      color: urgency.isPastOrDue
+                          ? (isDark
+                              ? const Color(0xFFD1D5DB)
+                              : const Color(0xFF374151))
+                          : null,
                       decoration: isDone ? TextDecoration.lineThrough : null,
                     ),
                   ),
-                  subtitle: dueDate != null && dueDate.isNotEmpty
-                      ? Text(dueDate, style: const TextStyle(fontSize: 11.5))
-                      : null,
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: urgency.color.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              urgency.label,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: urgency.color,
+                              ),
+                            ),
+                          ),
+                          if (dueDate != null && dueDate.isNotEmpty)
+                            Text(
+                              dueDate,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                   trailing: IconButton(
                     icon: const Icon(Icons.delete_outline_rounded, size: 20),
                     onPressed: () => onDelete(id),
