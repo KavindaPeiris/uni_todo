@@ -22,8 +22,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateMixin {
-  List<Map<String, dynamic>> _uniTasks = [];
-  List<Map<String, dynamic>> _dailyTasks = [];
+  List> _uniTasks = [];
+  List> _dailyTasks = [];
   bool _isLoading = true;
   bool _isSyncingMoodle = false;
   bool _isBackingUp = false;
@@ -104,13 +104,29 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     );
   }
 
-  int _calcPct(List<Map<String, dynamic>> tasks) {
+  /// Returns true when a daily custom task is completed AND its due date/time has passed.
+  bool _isDailyTaskArchived(Map<String, dynamic> task) {
+    final isDone = (task['is_completed'] as int? ?? 0) == 1;
+    if (!isDone) return false;
+    final dueDate = task['due_date'] as String?;
+    if (dueDate == null || dueDate.trim().isEmpty) return false;
+    final urgency = DeadlineUrgency.evaluateDailyCountdown(dueDate, isDark: widget.isDark);
+    return urgency.isPastOrDue;
+  }
+
+  List> get _visibleDailyTasks =>
+      _dailyTasks.where((t) => !_isDailyTaskArchived(t)).toList();
+
+  List> get _archivedDailyTasks =>
+      _dailyTasks.where((t) => _isDailyTaskArchived(t)).toList();
+
+  int _calcPct(List> tasks) {
     if (tasks.isEmpty) return 0;
     final done = tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
     return ((done * 100) / tasks.length).round();
   }
 
-  int _doneCount(List<Map<String, dynamic>> tasks) {
+  int _doneCount(List> tasks) {
     return tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
   }
 
@@ -236,6 +252,255 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       );
       await _loadTasks();
     }
+  }
+
+  Future<void> _openTaskHistorySheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (innerCtx, setSheetState) {
+            final isDark = widget.isDark;
+            final bg = isDark ? const Color(0xFF111827) : Colors.white;
+            final cardBg = isDark
+                ? const Color(0xFF1E293B).withValues(alpha: 0.9)
+                : const Color(0xFFF8FAFC);
+            final stroke = isDark
+                ? Colors.white.withValues(alpha: 0.10)
+                : const Color(0xFFCBD5E1);
+
+            final completedUni = _uniTasks
+                .where((t) => (t['is_completed'] as int? ?? 0) == 1)
+                .toList();
+            final archivedDaily = _archivedDailyTasks;
+            final otherCompletedDaily = _dailyTasks
+                .where((t) =>
+                    (t['is_completed'] as int? ?? 0) == 1 &&
+                    !_isDailyTaskArchived(t))
+                .toList();
+
+            return DraggableScrollableSheet(
+              initialChildSize: 0.72,
+              minChildSize: 0.45,
+              maxChildSize: 0.92,
+              builder: (_, scrollController) {
+                return Container(
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+                  ),
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 10),
+                      Container(
+                        width: 42,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.grey.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 14, 14, 8),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.history_rounded, color: Color(0xFF06B6D4)),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Task History',
+                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.pop(sheetCtx),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Expanded(
+                        child: ListView(
+                          controller: scrollController,
+                          padding: const EdgeInsets.all(16),
+                          children: [
+                            Text(
+                              'Auto-Hidden Expired & Completed Daily Tasks (${archivedDaily.length})',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF06B6D4),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            if (archivedDaily.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                child: Text(
+                                  'No past completed custom tasks in history yet.',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: isDark ? Colors.white70 : Colors.black54,
+                                  ),
+                                ),
+                              )
+                            else
+                              ...archivedDaily.map((task) {
+                                final id = task['id'] as int;
+                                final title = (task['title'] as String?) ?? '';
+                                final due = (task['due_date'] as String?) ?? 'No due date';
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  decoration: BoxDecoration(
+                                    color: cardBg,
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: stroke),
+                                  ),
+                                  child: ListTile(
+                                    dense: true,
+                                    leading: const Icon(
+                                      Icons.check_circle_rounded,
+                                      color: Color(0xFF10B981),
+                                    ),
+                                    title: Text(
+                                      title,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        decoration: TextDecoration.lineThrough,
+                                      ),
+                                    ),
+                                    subtitle: Text('Due: $due • Archived'),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: 'Restore (Uncheck)',
+                                          icon: const Icon(Icons.undo_rounded, size: 20),
+                                          onPressed: () async {
+                                            await DatabaseHelper.instance
+                                                .toggleTaskCompleted(id, false);
+                                            await _loadTasks();
+                                            setSheetState(() {});
+                                          },
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Delete Forever',
+                                          icon: const Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 20,
+                                          ),
+                                          onPressed: () async {
+                                            await DatabaseHelper.instance
+                                                .deleteDailyTask(id);
+                                            await _loadTasks();
+                                            setSheetState(() {});
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }),
+                            if (otherCompletedDaily.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              Text(
+                                'Active Completed Daily Tasks (${otherCompletedDaily.length})',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF10B981),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              ...otherCompletedDaily.map((task) {
+                                final title = (task['title'] as String?) ?? '';
+                                final due = (task['due_date'] as String?) ?? 'No due date';
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  decoration: BoxDecoration(
+                                    color: cardBg,
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: stroke),
+                                  ),
+                                  child: ListTile(
+                                    dense: true,
+                                    leading: const Icon(
+                                      Icons.task_alt_rounded,
+                                      color: Color(0xFF10B981),
+                                    ),
+                                    title: Text(
+                                      title,
+                                      style: const TextStyle(fontWeight: FontWeight.w600),
+                                    ),
+                                    subtitle: Text('Due: $due • Hides automatically after due time'),
+                                  ),
+                                );
+                              }),
+                            ],
+                            const SizedBox(height: 16),
+                            Text(
+                              'Completed University Tasks (${completedUni.length})',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF6366F1),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            if (completedUni.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                child: Text(
+                                  'No completed university tasks yet.',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: isDark ? Colors.white70 : Colors.black54,
+                                  ),
+                                ),
+                              )
+                            else
+                              ...completedUni.map((task) {
+                                final title = (task['title'] as String?) ?? '';
+                                final due = (task['due_date'] as String?) ?? 'No due date';
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  decoration: BoxDecoration(
+                                    color: cardBg,
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: stroke),
+                                  ),
+                                  child: ListTile(
+                                    dense: true,
+                                    leading: const Icon(
+                                      Icons.school_rounded,
+                                      color: Color(0xFF6366F1),
+                                    ),
+                                    title: Text(
+                                      title,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        decoration: TextDecoration.lineThrough,
+                                      ),
+                                    ),
+                                    subtitle: Text('Due: $due'),
+                                  ),
+                                );
+                              }),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _openMoodleDialog() async {
@@ -393,9 +658,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     final uniDone = _doneCount(_uniTasks);
     final uniTotal = _uniTasks.length;
 
-    final dailyPct = _calcPct(_dailyTasks);
-    final dailyDone = _doneCount(_dailyTasks);
-    final dailyTotal = _dailyTasks.length;
+    final visibleDaily = _visibleDailyTasks;
+    final archivedCount = _archivedDailyTasks.length;
+    final dailyPct = _calcPct(visibleDaily);
+    final dailyDone = _doneCount(visibleDaily);
+    final dailyTotal = visibleDaily.length;
 
     final bgTop = isDark ? const Color(0xFF0B0F1A) : const Color(0xFFF3F6FC);
     final bgBottom = isDark ? const Color(0xFF111827) : const Color(0xFFE9EFFA);
@@ -438,6 +705,15 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Task History',
+            onPressed: _openTaskHistorySheet,
+            icon: Badge(
+              isLabelVisible: archivedCount > 0,
+              label: Text('$archivedCount'),
+              child: const Icon(Icons.history_rounded),
+            ),
+          ),
           IconButton(
             tooltip: 'Sync Moodle',
             onPressed: _isSyncingMoodle ? null : _syncMoodleNow,
@@ -495,7 +771,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
             tooltip: 'Options',
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
             onSelected: (value) async {
-              if (value == 'moodle_link') {
+              if (value == 'task_history') {
+                await _openTaskHistorySheet();
+              } else if (value == 'moodle_link') {
                 await _openMoodleDialog();
               } else if (value == 'moodle_sync') {
                 await _syncMoodleNow();
@@ -510,6 +788,14 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               }
             },
             itemBuilder: (ctx) => const [
+              PopupMenuItem(
+                value: 'task_history',
+                child: ListTile(
+                  leading: Icon(Icons.history_rounded),
+                  title: Text('Task History'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
               PopupMenuItem(
                 value: 'moodle_link',
                 child: ListTile(
@@ -628,11 +914,13 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                     ),
                     const SizedBox(height: 18),
                     _DailyEditableSection(
-                      tasks: _dailyTasks,
+                      tasks: visibleDaily,
+                      archivedCount: archivedCount,
                       glassCard: glassCard,
                       strokeColor: strokeColor,
                       isDark: isDark,
                       onAdd: _openAddDailyTaskDialog,
+                      onOpenHistory: _openTaskHistorySheet,
                       onToggle: (id, val) async {
                         await DatabaseHelper.instance.toggleTaskCompleted(id, val);
                         await _loadTasks();
@@ -786,7 +1074,7 @@ class _AnimatedProgressCard extends StatelessWidget {
 }
 
 class _UniversityReadOnlySection extends StatelessWidget {
-  final List<Map<String, dynamic>> tasks;
+  final List> tasks;
   final Color glassCard;
   final Color strokeColor;
   final bool isDark;
@@ -989,20 +1277,24 @@ class _UniversityReadOnlySection extends StatelessWidget {
 }
 
 class _DailyEditableSection extends StatelessWidget {
-  final List<Map<String, dynamic>> tasks;
+  final List> tasks;
+  final int archivedCount;
   final Color glassCard;
   final Color strokeColor;
   final bool isDark;
   final VoidCallback onAdd;
+  final VoidCallback onOpenHistory;
   final Future<void> Function(int id, bool val) onToggle;
   final Future<void> Function(int id) onDelete;
 
   const _DailyEditableSection({
     required this.tasks,
+    required this.archivedCount,
     required this.glassCard,
     required this.strokeColor,
     required this.isDark,
     required this.onAdd,
+    required this.onOpenHistory,
     required this.onToggle,
     required this.onDelete,
   });
@@ -1020,12 +1312,21 @@ class _DailyEditableSection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'Daily Custom Tasks',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              const Expanded(
+                child: Text(
+                  'Daily Custom Tasks',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
               ),
+              TextButton.icon(
+                onPressed: onOpenHistory,
+                icon: const Icon(Icons.history_rounded, size: 18),
+                label: Text(
+                  archivedCount > 0 ? 'History ($archivedCount)' : 'History',
+                ),
+              ),
+              const SizedBox(width: 4),
               FilledButton.tonalIcon(
                 onPressed: onAdd,
                 icon: const Icon(Icons.add_rounded, size: 18),
@@ -1038,7 +1339,7 @@ class _DailyEditableSection extends StatelessWidget {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 10),
               child: Text(
-                'No daily custom tasks yet. Tap Add to create one.',
+                'No active daily custom tasks. Tap Add to create one.',
                 style: TextStyle(fontSize: 13.5),
               ),
             )
