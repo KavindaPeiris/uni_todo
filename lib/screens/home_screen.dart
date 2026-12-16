@@ -1,16 +1,17 @@
 import 'package:flutter/material.dart';
-import 'package:fl_chart/fl_chart.dart';
-import '../db/todo_db.dart';
+import '../db/database_helper.dart';
+import '../services/daily_scheduler.dart';
 import '../services/drive_backup_service.dart';
+import '../services/moodle_import_service.dart';
 
 class HomeScreen extends StatefulWidget {
-  final bool isDark;
   final VoidCallback onToggleTheme;
+  final bool isDark;
 
   const HomeScreen({
     super.key,
-    required this.isDark,
     required this.onToggleTheme,
+    required this.isDark,
   });
 
   @override
@@ -18,308 +19,253 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  List<Map<String, dynamic>> _uniTasks = [];
-  List<Map<String, dynamic>> _customTasks = [];
+  List> _uniTasks = [];
+  List> _dailyTasks = [];
   bool _isLoading = true;
-  bool _isUploading = false;
-  String? _lastBackup;
+  bool _isSyncingMoodle = false;
+  bool _isBackingUp = false;
+  String? _savedMoodleUrl;
 
   @override
   void initState() {
     super.initState();
-    _refreshAll();
+    _initAppData();
   }
 
-  String _todayISO() {
-    final now = DateTime.now();
-    final y = now.year.toString().padLeft(4, '0');
-    final m = now.month.toString().padLeft(2, '0');
-    final d = now.day.toString().padLeft(2, '0');
-    return '\$y-\$m-\$d';
+  Future<void> _initAppData() async {
+    final url = await MoodleImportService.getSavedUrl();
+    setState(() => _savedMoodleUrl = url);
+
+    await _loadTasks();
+
+    if (url != null && url.trim().isNotEmpty) {
+      try {
+        final added = await MoodleImportService.syncSavedUrlIfExists();
+        await _loadTasks();
+        if (added > 0 && mounted) {
+          _showSnack('Imported $added new task(s) from Moodle');
+        }
+      } catch (_) {}
+    }
+
+    try {
+      await DailyScheduler.initAndScheduleEndOfDay();
+    } catch (_) {}
   }
 
-  Future<void> _refreshAll() async {
-    final uni = await TodoDatabase.instance.getTasksByCategory('uni');
-    final custom = await TodoDatabase.instance.getTasksByCategory('custom');
-    final lastBackup = await DriveBackupService.getLastBackupTimestamp();
-
+  Future<void> _loadTasks() async {
+    final uni = await DatabaseHelper.instance.getTasks(category: 'university');
+    final daily = await DatabaseHelper.instance.getTasks(category: 'daily');
     if (!mounted) return;
     setState(() {
       _uniTasks = uni;
-      _customTasks = custom;
-      _lastBackup = lastBackup;
+      _dailyTasks = daily;
       _isLoading = false;
     });
   }
 
-  Future<void> _showAddTaskDialog(String category) async {
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  int _calcPct(List> tasks) {
+    if (tasks.isEmpty) return 0;
+    final done = tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
+    return ((done * 100) / tasks.length).round();
+  }
+
+  int _doneCount(List> tasks) {
+    return tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
+  }
+
+  Future<void> _openAddTaskDialog(String category) async {
     final titleCtrl = TextEditingController();
-    final courseCtrl = TextEditingController();
-    final dueCtrl = TextEditingController(text: _todayISO());
+    final dueCtrl = TextEditingController();
+    final label = category == 'university' ? 'University Task' : 'Daily Custom Task';
 
-    final isUni = category == 'uni';
-
-    await showDialog(
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(isUni ? 'Add University Task' : 'Add Daily Custom Task'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: titleCtrl,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Task Title',
-                  border: OutlineInputBorder(),
-                ),
+        title: Text('Add $label'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: titleCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Task title',
+                hintText: 'e.g. EEI5364 Assignment 2',
               ),
-              if (isUni) ...[
-                const SizedBox(height: 12),
-                TextField(
-                  controller: courseCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Course Code (e.g., EEI5364)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: dueCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Target / Due Date (YYYY-MM-DD)',
-                  border: OutlineInputBorder(),
-                ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: dueCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Due date (optional)',
+                hintText: 'e.g. 2026-12-20',
               ),
-            ],
-          ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () async {
-              final title = titleCtrl.text.trim();
-              if (title.isEmpty) return;
-              await TodoDatabase.instance.insertTask(
-                title: title,
-                category: category,
-                courseCode: courseCtrl.text,
-                dueDate: dueCtrl.text,
-              );
-              if (ctx.mounted) Navigator.pop(ctx);
-              await _refreshAll();
-            },
-            child: const Text('Save'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Add'),
           ),
         ],
       ),
     );
+
+    if (ok == true && titleCtrl.text.trim().isNotEmpty) {
+      await DatabaseHelper.instance.insertTask(
+        title: titleCtrl.text.trim(),
+        category: category,
+        dueDate: dueCtrl.text.trim().isEmpty ? null : dueCtrl.text.trim(),
+      );
+      await _loadTasks();
+    }
   }
 
-  Future<void> _toggleTask(Map<String, dynamic> task) async {
-    final id = task['id'] as int;
-    final currentlyDone = (task['is_completed'] as int) == 1;
-    await TodoDatabase.instance.toggleTaskCompletion(
-      id,
-      !currentlyDone,
-      _todayISO(),
-    );
-    await _refreshAll();
-  }
+  Future<void> _openMoodleDialog() async {
+    final urlCtrl = TextEditingController(text: _savedMoodleUrl ?? '');
 
-  Future<void> _deleteTask(int id) async {
-    await TodoDatabase.instance.deleteTask(id);
-    await _refreshAll();
-  }
-
-  Future<void> _manualDriveUpload() async {
-    setState(() => _isUploading = true);
-    final ok = await DriveBackupService.uploadDatabaseToDrive(interactive: true);
-    await _refreshAll();
-    if (!mounted) return;
-    setState(() => _isUploading = false);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'Database uploaded to Google Drive (uni_todo.db)'
-              : 'Drive upload skipped/failed. Check Google sign-in & internet.',
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDoughnutCard({
-    required String label,
-    required int done,
-    required int total,
-    required Color activeColor,
-  }) {
-    final pending = (total - done).clamp(0, 999999);
-    final pct = total > 0 ? ((done / total) * 100).round() : 0;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          children: [
-            Text(
-              label,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 120,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  PieChart(
-                    PieChartData(
-                      sectionsSpace: 2,
-                      centerSpaceRadius: 38,
-                      sections: total > 0
-                          ? [
-                              PieChartSectionData(
-                                value: done.toDouble(),
-                                color: activeColor,
-                                radius: 14,
-                                showTitle: false,
-                              ),
-                              PieChartSectionData(
-                                value: pending.toDouble(),
-                                color: Colors.grey.withOpacity(0.25),
-                                radius: 14,
-                                showTitle: false,
-                              ),
-                            ]
-                          : [
-                              PieChartSectionData(
-                                value: 1,
-                                color: Colors.grey.withOpacity(0.2),
-                                radius: 14,
-                                showTitle: false,
-                              ),
-                            ],
-                    ),
-                  ),
-                  Text(
-                    '\$pct%',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '\$done / \$total completed',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTaskSection({
-    required String title,
-    required String category,
-    required List<Map<String, dynamic>> tasks,
-    required Color accentColor,
-  }) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Moodle Auto Import'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: () => _showAddTaskDialog(category),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Add'),
-                ),
-              ],
+            const Text(
+              'Paste your Moodle Calendar (.ics) link or course page URL. Tasks will auto-import into University Tasks.',
+              style: TextStyle(fontSize: 13),
             ),
-            const SizedBox(height: 8),
-            if (tasks.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Text('No tasks yet. Tap Add to create one.'),
-              )
-            else
-              ...tasks.map((task) {
-                final id = task['id'] as int;
-                final isDone = (task['is_completed'] as int) == 1;
-                final course = (task['course_code'] ?? '').toString();
-                final due = (task['due_date'] ?? '').toString();
-
-                final subtitleParts = <String>[];
-                if (course.isNotEmpty) subtitleParts.add(course);
-                if (due.isNotEmpty) subtitleParts.add('Due: \$due');
-
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Checkbox(
-                    value: isDone,
-                    activeColor: accentColor,
-                    onChanged: (_) => _toggleTask(task),
-                  ),
-                  title: Text(
-                    task['title'].toString(),
-                    style: TextStyle(
-                      decoration: isDone ? TextDecoration.lineThrough : null,
-                      color: isDone ? Colors.grey : null,
-                    ),
-                  ),
-                  subtitle: subtitleParts.isNotEmpty
-                      ? Text(subtitleParts.join(' • '))
-                      : null,
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                    onPressed: () => _deleteTask(id),
-                  ),
-                );
-              }),
+            const SizedBox(height: 12),
+            TextField(
+              controller: urlCtrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'Moodle Link',
+                hintText: 'https://.../calendar/export_execute.php?...',
+                border: OutlineInputBorder(),
+              ),
+            ),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, 'import'),
+            icon: const Icon(Icons.sync, size: 18),
+            label: const Text('Save & Import'),
+          ),
+        ],
       ),
     );
+
+    if (action == 'import') {
+      final link = urlCtrl.text.trim();
+      setState(() => _isSyncingMoodle = true);
+      try {
+        final added = await MoodleImportService.importFromUrl(link);
+        final updatedUrl = await MoodleImportService.getSavedUrl();
+        setState(() => _savedMoodleUrl = updatedUrl);
+        await _loadTasks();
+        _showSnack('Moodle synced! Added $added new task(s).');
+      } catch (e) {
+        _showSnack('Moodle import failed: $e');
+      } finally {
+        if (mounted) setState(() => _isSyncingMoodle = false);
+      }
+    }
+  }
+
+  Future<void> _syncMoodleNow() async {
+    if (_savedMoodleUrl == null || _savedMoodleUrl!.trim().isEmpty) {
+      await _openMoodleDialog();
+      return;
+    }
+    setState(() => _isSyncingMoodle = true);
+    try {
+      final added = await MoodleImportService.syncSavedUrlIfExists();
+      await _loadTasks();
+      _showSnack('Synced Moodle: $added new task(s) added.');
+    } catch (e) {
+      _showSnack('Sync error: $e');
+    } finally {
+      if (mounted) setState(() => _isSyncingMoodle = false);
+    }
+  }
+
+  Future<void> _backupNow() async {
+    setState(() => _isBackingUp = true);
+    try {
+      await DriveBackupService.uploadDatabaseToDrive(interactive: true);
+      _showSnack('Backed up SQLite database to Google Drive.');
+    } catch (e) {
+      _showSnack('Drive backup error: $e');
+    } finally {
+      if (mounted) setState(() => _isBackingUp = false);
+    }
+  }
+
+  Future<void> _clearCompleted() async {
+    await DatabaseHelper.instance.clearCompletedTasks();
+    await _loadTasks();
+    _showSnack('Cleared completed tasks.');
   }
 
   @override
   Widget build(BuildContext context) {
-    final uniDone =
-        _uniTasks.where((t) => (t['is_completed'] as int) == 1).length;
-    final customDone =
-        _customTasks.where((t) => (t['is_completed'] as int) == 1).length;
+    final uniPct = _calcPct(_uniTasks);
+    final uniDone = _doneCount(_uniTasks);
+    final uniTotal = _uniTasks.length;
+
+    final dailyPct = _calcPct(_dailyTasks);
+    final dailyDone = _doneCount(_dailyTasks);
+    final dailyTotal = _dailyTasks.length;
+
+    final surfaceCard = widget.isDark
+        ? const Color(0xFF1E1C26)
+        : const Color(0xFFF3EFFA);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Uni & Daily Smart TO-DO'),
+        title: const Text(
+          'Uni & Daily Smart TO-DO',
+          style: TextStyle(fontWeight: FontWeight.w500),
+        ),
         actions: [
           IconButton(
-            tooltip: _isUploading ? 'Uploading...' : 'Backup DB to Drive now',
-            onPressed: _isUploading ? null : _manualDriveUpload,
-            icon: _isUploading
+            tooltip: 'Sync Moodle',
+            onPressed: _isSyncingMoodle ? null : _syncMoodleNow,
+            icon: _isSyncingMoodle
                 ? const SizedBox(
-                    width: 20,
-                    height: 20,
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.school_outlined),
+          ),
+          IconButton(
+            tooltip: 'Backup to Drive',
+            onPressed: _isBackingUp ? null : _backupNow,
+            icon: _isBackingUp
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.cloud_upload_outlined),
@@ -327,68 +273,298 @@ class _HomeScreenState extends State<HomeScreen> {
           IconButton(
             tooltip: 'Toggle Theme',
             onPressed: widget.onToggleTheme,
-            icon: Icon(widget.isDark ? Icons.light_mode : Icons.dark_mode),
+            icon: Icon(widget.isDark ? Icons.wb_sunny_outlined : Icons.nightlight_round),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Options',
+            onSelected: (value) async {
+              if (value == 'moodle_link') {
+                await _openMoodleDialog();
+              } else if (value == 'moodle_sync') {
+                await _syncMoodleNow();
+              } else if (value == 'drive_backup') {
+                await _backupNow();
+              } else if (value == 'clear_done') {
+                await _clearCompleted();
+              }
+            },
+            itemBuilder: (ctx) => [
+              const PopupMenuItem(
+                value: 'moodle_link',
+                child: ListTile(
+                  leading: Icon(Icons.link),
+                  title: Text('Moodle Link & Auto Import'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'moodle_sync',
+                child: ListTile(
+                  leading: Icon(Icons.sync),
+                  title: Text('Sync Moodle Now'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'drive_backup',
+                child: ListTile(
+                  leading: Icon(Icons.cloud_done_outlined),
+                  title: Text('Backup to Google Drive'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'clear_done',
+                child: ListTile(
+                  leading: Icon(Icons.cleaning_services_outlined),
+                  title: Text('Clear Completed'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+            ],
           ),
         ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
-              onRefresh: _refreshAll,
+              onRefresh: () async {
+                await _syncMoodleNow();
+                await _loadTasks();
+              },
               child: ListView(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(16),
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(12),
-                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.45),
+                      color: surfaceCard,
+                      borderRadius: BorderRadius.circular(18),
                     ),
-                    child: Text(
-                      _lastBackup != null
-                          ? 'Auto Drive Backup scheduled daily at 23:55 • Last upload: \$_lastBackup'
-                          : 'Auto Drive Backup scheduled daily at 23:55 • Local SQLite active',
-                      style: const TextStyle(fontSize: 12.5),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Auto Drive Backup scheduled daily at 23:55 • Local SQLite active',
+                          style: TextStyle(fontSize: 13.5),
+                        ),
+                        if (_savedMoodleUrl != null && _savedMoodleUrl!.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Moodle auto-sync active: $_savedMoodleUrl',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, color: Colors.deepPurple),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
+                  const SizedBox(height: 16),
                   Row(
                     children: [
                       Expanded(
-                        child: _buildDoughnutCard(
-                          label: 'University',
+                        child: _ProgressSummaryCard(
+                          title: 'University',
+                          pct: uniPct,
                           done: uniDone,
-                          total: _uniTasks.length,
-                          activeColor: Colors.indigo,
+                          total: uniTotal,
+                          cardColor: surfaceCard,
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 14),
                       Expanded(
-                        child: _buildDoughnutCard(
-                          label: 'Daily Custom',
-                          done: customDone,
-                          total: _customTasks.length,
-                          activeColor: Colors.teal,
+                        child: _ProgressSummaryCard(
+                          title: 'Daily Custom',
+                          pct: dailyPct,
+                          done: dailyDone,
+                          total: dailyTotal,
+                          cardColor: surfaceCard,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 14),
-                  _buildTaskSection(
+                  const SizedBox(height: 16),
+                  _TaskSectionCard(
                     title: 'University Tasks',
-                    category: 'uni',
                     tasks: _uniTasks,
-                    accentColor: Colors.indigo,
+                    cardColor: surfaceCard,
+                    onAdd: () => _openAddTaskDialog('university'),
+                    onToggle: (id, val) async {
+                      await DatabaseHelper.instance.toggleTaskCompleted(id, val);
+                      await _loadTasks();
+                    },
+                    onDelete: (id) async {
+                      await DatabaseHelper.instance.deleteTask(id);
+                      await _loadTasks();
+                    },
                   ),
-                  _buildTaskSection(
+                  const SizedBox(height: 16),
+                  _TaskSectionCard(
                     title: 'Daily Custom Tasks',
-                    category: 'custom',
-                    tasks: _customTasks,
-                    accentColor: Colors.teal,
+                    tasks: _dailyTasks,
+                    cardColor: surfaceCard,
+                    onAdd: () => _openAddTaskDialog('daily'),
+                    onToggle: (id, val) async {
+                      await DatabaseHelper.instance.toggleTaskCompleted(id, val);
+                      await _loadTasks();
+                    },
+                    onDelete: (id) async {
+                      await DatabaseHelper.instance.deleteTask(id);
+                      await _loadTasks();
+                    },
                   ),
                 ],
               ),
             ),
+    );
+  }
+}
+
+class _ProgressSummaryCard extends StatelessWidget {
+  final String title;
+  final int pct;
+  final int done;
+  final int total;
+  final Color cardColor;
+
+  const _ProgressSummaryCard({
+    required this.title,
+    required this.pct,
+    required this.done,
+    required this.total,
+    required this.cardColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 14),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: 112,
+            height: 112,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox.expand(
+                  child: CircularProgressIndicator(
+                    value: total == 0 ? 0 : (done / total).clamp(0.0, 1.0),
+                    strokeWidth: 12,
+                    backgroundColor: Colors.black12,
+                  ),
+                ),
+                Text(
+                  '$pct%',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            '$done / $total\ncompleted',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 13.5),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TaskSectionCard extends StatelessWidget {
+  final String title;
+  final List> tasks;
+  final Color cardColor;
+  final VoidCallback onAdd;
+  final Future<void> Function(int id, bool val) onToggle;
+  final Future<void> Function(int id) onDelete;
+
+  const _TaskSectionCard({
+    required this.title,
+    required this.tasks,
+    required this.cardColor,
+    required this.onAdd,
+    required this.onToggle,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: onAdd,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Add'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (tasks.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No tasks yet. Tap Add to create one.',
+                style: TextStyle(fontSize: 14),
+              ),
+            )
+          else
+            ...tasks.map((task) {
+              final id = task['id'] as int;
+              final taskTitle = (task['title'] as String?) ?? '';
+              final dueDate = task['due_date'] as String?;
+              final isDone = (task['is_completed'] as int? ?? 0) == 1;
+
+              return ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Checkbox(
+                  value: isDone,
+                  onChanged: (v) => onToggle(id, v ?? false),
+                ),
+                title: Text(
+                  taskTitle,
+                  style: TextStyle(
+                    decoration: isDone ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+                subtitle: dueDate != null && dueDate.isNotEmpty
+                    ? Text('Due: $dueDate', style: const TextStyle(fontSize: 12))
+                    : null,
+                trailing: IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                  onPressed: () => onDelete(id),
+                ),
+              );
+            }),
+        ],
+      ),
     );
   }
 }

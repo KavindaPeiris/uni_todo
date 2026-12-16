@@ -9,14 +9,13 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  sqflite: ^2.3.3
+  sqflite: ^2.3.0
   path: ^1.9.0
-  workmanager: ^0.10.10
+  workmanager: ^0.10.5
   google_sign_in: ^6.2.1
   googleapis: ^13.2.0
-  http: ^1.2.1
-  fl_chart: ^0.68.0
-  shared_preferences: ^2.2.3
+  http: ^1.2.2
+  shared_preferences: ^2.3.2
 
 dev_dependencies:
   flutter_test:
