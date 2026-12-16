@@ -2,8 +2,9 @@ import 'dart:io';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
-import '../db/todo_db.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+import '../db/database_helper.dart';
 
 class _GoogleAuthClient extends http.BaseClient {
   final Map<String, String> _headers;
@@ -13,69 +14,118 @@ class _GoogleAuthClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
-    return _client.send(request..headers.addAll(_headers));
+    request.headers.addAll(_headers);
+    return _client.send(request);
   }
 }
 
 class DriveBackupService {
-  static final GoogleSignIn _googleSignIn = GoogleSignIn(
-    scopes: [drive.DriveApi.driveFileScope],
-  );
+  static const String _backupFileName = 'smart_uni_planner_backup.db';
+  static final List<String> _scopes = <String>[
+    drive.DriveApi.driveFileScope,
+  ];
 
-  static const String _backupFileName = 'uni_todo.db';
-  static const String _lastBackupKey = 'last_drive_backup_iso';
+  static Future<drive.DriveApi?> _getDriveApi({bool interactive = true}) async {
+    final GoogleSignIn googleSignIn = GoogleSignIn(scopes: _scopes);
+    GoogleSignInAccount? account = await googleSignIn.signInSilently();
+    if (account == null && interactive) {
+      account = await googleSignIn.signIn();
+    }
+    if (account == null) return null;
 
-  static Future<String?> getLastBackupTimestamp() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_lastBackupKey);
+    final authHeaders = await account.authHeaders;
+    final client = _GoogleAuthClient(authHeaders);
+    return drive.DriveApi(client);
   }
 
-  static Future<bool> uploadDatabaseToDrive({bool interactive = true}) async {
-    try {
-      GoogleSignInAccount? account = await _googleSignIn.signInSilently();
-      if (account == null && interactive) {
-        account = await _googleSignIn.signIn();
-      }
-      if (account == null) return false;
+  static Future<String> _getLocalDbPath() async {
+    final dbPath = await getDatabasesPath();
+    return p.join(dbPath, 'smart_uni_planner.db');
+  }
 
-      final authHeaders = await account.authHeaders;
-      final client = _GoogleAuthClient(authHeaders);
-      final driveApi = drive.DriveApi(client);
+  static Future<String?> _findBackupFileId(drive.DriveApi driveApi) async {
+    final safeName = _backupFileName.replaceAll("'", "\'");
+    final res = await driveApi.files.list(
+      q: "name = '$safeName' and trashed = false",
+      spaces: 'drive',
+      orderBy: 'modifiedTime desc',
+      pageSize: 5,
+      $fields: 'files(id, name, modifiedTime)',
+    );
+    final files = res.files;
+    if (files == null || files.isEmpty) return null;
+    return files.first.id;
+  }
 
-      // Ensure SQLite database exists and is open before reading file
-      await TodoDatabase.instance.database;
-      final dbPath = await TodoDatabase.instance.getDatabaseFilePath();
-      final dbFile = File(dbPath);
-      if (!await dbFile.exists()) return false;
-
-      final existing = await driveApi.files.list(
-        q: "name = '$_backupFileName' and trashed = false",
-        spaces: 'drive',
-        $fields: 'files(id, name)',
-      );
-
-      final media = drive.Media(dbFile.openRead(), await dbFile.length());
-
-      if (existing.files != null && existing.files!.isNotEmpty) {
-        final existingId = existing.files!.first.id!;
-        await driveApi.files.update(
-          drive.File(),
-          existingId,
-          uploadMedia: media,
-        );
-      } else {
-        final newFile = drive.File()..name = _backupFileName;
-        await driveApi.files.create(
-          newFile,
-          uploadMedia: media,
-        );
-      }
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_lastBackupKey, DateTime.now().toIso8601String());
-      return true;
-    } catch (_) {
-      return false;
+  static Future<void> uploadDatabaseToDrive({bool interactive = true}) async {
+    final driveApi = await _getDriveApi(interactive: interactive);
+    if (driveApi == null) {
+      throw Exception('Google Sign-In cancelled or unavailable.');
     }
+
+    final dbFilePath = await _getLocalDbPath();
+    final dbFile = File(dbFilePath);
+    if (!await dbFile.exists()) {
+      await DatabaseHelper.instance.database;
+    }
+    if (!await dbFile.exists()) {
+      throw Exception('Local SQLite database not found.');
+    }
+
+    final existingId = await _findBackupFileId(driveApi);
+    final media = drive.Media(dbFile.openRead(), await dbFile.length());
+    final metadata = drive.File()..name = _backupFileName;
+
+    if (existingId != null) {
+      await driveApi.files.update(
+        metadata,
+        existingId,
+        uploadMedia: media,
+      );
+    } else {
+      await driveApi.files.create(
+        metadata,
+        uploadMedia: media,
+      );
+    }
+  }
+
+  /// Restores/imports the saved SQLite database backup from Google Drive
+  /// into the local app database and reopens it cleanly.
+  static Future<void> restoreDatabaseFromDrive({bool interactive = true}) async {
+    final driveApi = await _getDriveApi(interactive: interactive);
+    if (driveApi == null) {
+      throw Exception('Google Sign-In cancelled or unavailable.');
+    }
+
+    final backupFileId = await _findBackupFileId(driveApi);
+    if (backupFileId == null) {
+      throw Exception('No backup file ($_backupFileName) found on Google Drive.');
+    }
+
+    final media = await driveApi.files.get(
+      backupFileId,
+      downloadOptions: drive.DownloadOptions.fullMedia,
+    ) as drive.Media;
+
+    final bytesBuilder = BytesBuilder(copy: false);
+    await for (final chunk in media.stream) {
+      bytesBuilder.add(chunk);
+    }
+    final bytes = bytesBuilder.takeBytes();
+    if (bytes.isEmpty) {
+      throw Exception('Downloaded backup file is empty.');
+    }
+
+    // Close existing database connection before overwriting the file
+    await DatabaseHelper.instance.closeDatabase();
+
+    final dbFilePath = await _getLocalDbPath();
+    final targetFile = File(dbFilePath);
+    await targetFile.parent.create(recursive: true);
+    await targetFile.writeAsBytes(bytes, flush: true);
+
+    // Re-open database so fresh restored data is immediately active
+    await DatabaseHelper.instance.database;
   }
 }

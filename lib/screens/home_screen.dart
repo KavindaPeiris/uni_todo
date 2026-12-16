@@ -27,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   bool _isLoading = true;
   bool _isSyncingMoodle = false;
   bool _isBackingUp = false;
+  bool _isRestoring = false;
   String? _savedMoodleUrl;
   late final AnimationController _pulseController;
   Timer? _countdownTimer;
@@ -338,6 +339,47 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     }
   }
 
+  Future<void> _restoreFromDriveNow() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Text('Import Backup from Drive?'),
+        content: const Text(
+          'This will replace your current local database with the saved backup file from Google Drive.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.cloud_download_rounded, size: 18),
+            label: const Text('Import DB'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() => _isRestoring = true);
+    try {
+      await DriveBackupService.restoreDatabaseFromDrive(interactive: true);
+      final url = await MoodleImportService.getSavedUrl();
+      if (mounted) {
+        setState(() => _savedMoodleUrl = url);
+      }
+      await _loadTasks();
+      _showSnack('Imported saved SQLite database from Google Drive.');
+    } catch (e) {
+      _showSnack('Drive import error: $e');
+    } finally {
+      if (mounted) setState(() => _isRestoring = false);
+    }
+  }
+
   Future<void> _clearCompletedDaily() async {
     await DatabaseHelper.instance.clearCompletedDailyTasks();
     await _loadTasks();
@@ -424,6 +466,17 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 : const Icon(Icons.cloud_upload_rounded),
           ),
           IconButton(
+            tooltip: 'Import DB from Drive',
+            onPressed: _isRestoring ? null : _restoreFromDriveNow,
+            icon: _isRestoring
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.cloud_download_rounded),
+          ),
+          IconButton(
             tooltip: isDark ? 'Light Theme' : 'Dark Theme',
             onPressed: widget.onToggleTheme,
             icon: AnimatedSwitcher(
@@ -450,6 +503,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 await _sendDeadlineAlertNow();
               } else if (value == 'drive_backup') {
                 await _backupNow();
+              } else if (value == 'drive_restore') {
+                await _restoreFromDriveNow();
               } else if (value == 'clear_daily_done') {
                 await _clearCompletedDaily();
               }
@@ -488,6 +543,14 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 ),
               ),
               PopupMenuItem(
+                value: 'drive_restore',
+                child: ListTile(
+                  leading: Icon(Icons.cloud_download_rounded),
+                  title: Text('Import DB from Google Drive'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
                 value: 'clear_daily_done',
                 child: ListTile(
                   leading: Icon(Icons.cleaning_services_rounded),
@@ -517,12 +580,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 104, 16, 28),
                   children: [
-                    _StatusBannerCard(
-                      glassCard: glassCard,
-                      strokeColor: strokeColor,
-                      onConfigureMoodle: _openMoodleDialog,
-                    ),
-                    const SizedBox(height: 14),
                     _ColorLegendBar(
                       glassCard: glassCard,
                       strokeColor: strokeColor,
@@ -593,66 +650,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   }
 }
 
-class _StatusBannerCard extends StatelessWidget {
-  final Color glassCard;
-  final Color strokeColor;
-  final VoidCallback onConfigureMoodle;
-
-  const _StatusBannerCard({
-    required this.glassCard,
-    required this.strokeColor,
-    required this.onConfigureMoodle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: glassCard,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: strokeColor),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF6366F1).withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(Icons.cloud_sync_rounded, color: Color(0xFF6366F1), size: 20),
-          ),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Drive Backup 23:55 • SQLite Local DB',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                ),
-                SizedBox(height: 3),
-                Text(
-                  'Auto backup protected • Moodle sync active',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: 'Moodle Link',
-            onPressed: onConfigureMoodle,
-            icon: const Icon(Icons.link_rounded),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _ColorLegendBar extends StatelessWidget {
   final Color glassCard;
   final Color strokeColor;
@@ -667,11 +664,12 @@ class _ColorLegendBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = [
-      ('3-4w Light Yellow', isDark ? const Color(0xFFFDE047) : const Color(0xFFCA8A04)),
-      ('20-8d Dark Yellow', isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706)),
-      ('7-2d Orange', const Color(0xFFF97316)),
-      ('1d Red', const Color(0xFFEF4444)),
-      ('Past/Due Grey', const Color(0xFF6B7280)),
+      ('>12h Light Green', isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D)),
+      ('12-8h Light Yellow', isDark ? const Color(0xFFFDE047) : const Color(0xFFCA8A04)),
+      ('8-4h Dark Yellow', isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706)),
+      ('4-2h Orange', const Color(0xFFF97316)),
+      ('2-0h Red', const Color(0xFFEF4444)),
+      ('Time Up / Due Grey', const Color(0xFF6B7280)),
     ];
 
     return Container(
