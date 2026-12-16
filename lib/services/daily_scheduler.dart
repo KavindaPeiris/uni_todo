@@ -33,7 +33,7 @@ class DailyScheduler {
       endOfDayBackupTask,
       frequency: const Duration(hours: 24),
       initialDelay: initialDelay,
-      existingWorkPolicy: ExistingWorkPolicy.replace,
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.replace,
       constraints: Constraints(
         networkType: NetworkType.connected,
       ),
