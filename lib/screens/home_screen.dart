@@ -19,8 +19,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  List> _uniTasks = [];
-  List> _dailyTasks = [];
+  List<Map<String, dynamic>> _uniTasks = [];
+  List<Map<String, dynamic>> _dailyTasks = [];
   bool _isLoading = true;
   bool _isSyncingMoodle = false;
   bool _isBackingUp = false;
@@ -71,13 +71,13 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  int _calcPct(List> tasks) {
+  int _calcPct(List<Map<String, dynamic>> tasks) {
     if (tasks.isEmpty) return 0;
     final done = tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
     return ((done * 100) / tasks.length).round();
   }
 
-  int _doneCount(List> tasks) {
+  int _doneCount(List<Map<String, dynamic>> tasks) {
     return tasks.where((t) => (t['is_completed'] as int? ?? 0) == 1).length;
   }
 
@@ -485,7 +485,7 @@ class _ProgressSummaryCard extends StatelessWidget {
 
 class _TaskSectionCard extends StatelessWidget {
   final String title;
-  final List> tasks;
+  final List<Map<String, dynamic>> tasks;
   final Color cardColor;
   final VoidCallback onAdd;
   final Future<void> Function(int id, bool val) onToggle;
